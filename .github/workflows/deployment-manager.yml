@@ -1,0 +1,54 @@
+name: List, Restart or Delete Deployments in EKS Cluster
+run-name: "#${{ github.run_number }} - Manage Deployments - ${{ github.event.inputs.environment }} - Action - ${{ github.event.inputs.action }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        required: true
+        type: choice
+        description: 'Select Environment'
+        options: ['dev', 'test', 'preprod', 'prod']
+      action:
+        required: true
+        type: choice
+        description: 'Select Action'
+        options: ['list', 'restart', 'delete']
+      deployment_name:
+        required: true
+        type: choice
+        description: 'Select Deployment Name'
+        options: ['eio-acarsmessagespublishedv1', 'eio-aircraftpositiondetailspublishedv1', 'eio-airports-getflightstatus', 'eio-ancillaries-carhirebookingupdatedv1', 'eio-ancilliaries-bookcar', 'eio-ancilliaries-cancelcarhirebooking', 'eio-ancilliaries-getcarhirebooking', 'eio-bankaccountvalidationv2', 'eio-booking-commitbookingv4', 'eio-booking-insuranceavailabilityv3', 'eio-booking-insurancebookingv3', 'eio-borderauth-pdeborderauthoritytransmissions', 'eio-borderauthority-gettransmissionrulesv1', 'eio-capture-initiatecapturev2', 'eio-claim-addclaimv1', 'eio-claim-addcommenttoeresbookingv1', 'eio-claim-addhistorytoeresbookingv1', 'eio-claim-createerespaymentrequestv1', 'eio-claim-findclaim', 'eio-claim-getclaimreferencedatav1', 'eio-claim-getclaimv1', 'eio-claim-geteresbookinginfov1', 'eio-claim-getreceiptv1', 'eio-claim-getregionv1', 'eio-claim-initiateclaimprocessv3', 'eio-claim-notifyclaimprocessv2', 'eio-claim-reconsileinitiateclaimprocessv1', 'eio-claim-reconsilenotifyclaimprocessv2', 'eio-claim-updateclaimv1', 'eio-claim-updatepaymentstatusv1', 'eio-claim-validateclaimv1', 'eio-collectpassengerairsidestatus-lgw', 'eio-crew-getcrewfdpv1', 'eio-crew-getcrewonflightv1', 'eio-crew-getcrewpersonneldetailsv1', 'eio-crew-getjumpseatallocationdetailsv1', 'eio-currency-exchangerateschangedv1', 'eio-currency-getexchangeratesv1', 'eio-cusres-orchestratereceipt', 'eio-customer-contactcentreemailv1', 'eio-customercasev1', 'eio-datalinkwindroutev1', 'eio-findfraudresultv1', 'eio-flight-checkinmonitor', 'eio-flight-startiapischeckinmonitorv1', 'eio-flightdataeurocontrolpublishedv1', 'eio-flightdetailschangedv1', 'eio-flightmanifestchangedv2', 'eio-flights-getcustomerflightstatusv1', 'eio-flights-getmanifestv2', 'eio-flights-getrevenuedetailsv1', 'eio-flights-manageeurocontrolsubscriptionsv1', 'eio-flightschedule-getflightschedulev1', 'eio-metartafweatherdatapublishedv1', 'eio-movementinpublishedv1', 'eio-passenger-generatepdemessagev1', 'eio-passenger-getpassengerdetailsv1', 'eio-passenger-iapisrequestatcv1', 'eio-passenger-manageiapisstatusv1', 'eio-passenger-orchestratecheckinforiapisv1', 'eio-passenger-pdepassengertransmissionsv1', 'eio-paymentcapture-paymentdetailsv1', 'eio-paymentcapture-statusv1', 'eio-payments-cancelpaymentv1', 'eio-payments-makepaymentv1', 'eio-payments-refundpaymentv1', 'eio-paymentstatuschangedv2', 'eio-pde-eventpublisherv1', 'eio-pde-eventreader', 'eio-pde-eventstorev1', 'eio-pde-flightmilestoneeventv1', 'eio-pde-formatmessagev1', 'eio-pde-receivefromborderauthorityv1', 'eio-pde-routeborderauthoritymessagev1', 'eio-pde-sendtoborderauthorityv2', 'eio-pde-updatetransmissionstatusv2', 'eio-publishasmforaimsschedulerv1', 'eio-publishasmforaimsv1', 'eio-publishmovementoutforaimsv1', 'eio-retranmittransmission', 'eio-revenueprotection-fraudscreeningupdatev1', 'eio-sendflightdetailstogroundhandlersv1', 'eio-sendtoborderauthoritygreece', 'eio-storeeventsv1', 'eio-submitfraudresult', 'eio-transferworkorderamospublishedv1', 'eio-transferworkpackageamospublishedv1', 'eio-travellerairsidestatusv1', 'eio-travellerdataexchangeinitiator', 'eio-utility-eventpublisherv2']
+      namespace:
+        required: true
+        type: choice
+        description: 'Select Namespace'
+        options: ['ei-dev-eks-cluster-ns', 'ei-test-eks-cluster-ns', 'ei-sit1-eks-cluster-ns', 'ei-sit2-eks-cluster-ns', 'ei-sit4-eks-cluster-ns', 'ei-sit5-eks-cluster-ns', 'ei-sit6-eks-cluster-ns', 'ei-preprod-eks-cluster-ns', 'ei-prod-eks-cluster-ns']
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+  checks: write
+  actions: read
+
+jobs:
+  manage-deployment:
+    name: Manage Deployment
+    runs-on: ${{ inputs.environment == 'prod' && 'EI-NLZ-PROD' || 'EI-NLZ-PREPROD' }}
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Starting with Action
+        uses: easyjet-dev/EIO-DeploymentManager/.github/actions/manage-deployments@main
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          cluster-name: ${{ vars.CLUSTER_NAME }}
+          environment: ${{ github.event.inputs.environment }}
+          action: ${{ github.event.inputs.action }}
+          namespace: ${{ github.event.inputs.namespace }}
+          deployment_name: ${{ github.event.inputs.deployment_name }}

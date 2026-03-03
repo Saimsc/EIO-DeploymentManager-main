@@ -1,0 +1,104 @@
+name: "EKS Deployment Manager"
+description: "List, Restart or Delete Deployments in an EKS cluster"
+author: 'Rakesh Ch'
+
+inputs:
+  aws-region:
+    required: true
+    description: "AWS Region where the EKS Cluster is hosted"
+  role-to-assume:
+    required: true
+    description: "IAM Role to assume for accessing AWS resources"
+  environment:
+    required: true
+    description: "Environment"
+  cluster-name:
+    required: true
+    description: "EKS Cluster Name"
+  namespace:
+    required: true
+    description: "Kubernetes Namespace"
+  deployment_name:
+    required: true
+    description: "Deployment Name"
+  action:
+    required: true
+    description: "Action to perform (list, restart or delete)"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v3
+      with:
+        aws-region: ${{ inputs.aws-region }}
+        role-to-assume: ${{ inputs.role-to-assume }}
+        role-session-name: GitHubROLE
+        role-skip-session-tagging: true
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region ${{ inputs.aws-region }} --name ${{ inputs.cluster-name }}
+      shell: bash
+
+    - name: Perform Action on Deployment
+      run: |
+        echo "Selected Namespace: ${{ inputs.namespace }}"
+        echo "Selected Deployment Name: ${{ inputs.deployment_name }}"
+        echo "Selected Action: ${{ inputs.action }}"
+
+        adjusted_deployment_name="${{ inputs.deployment_name }}"
+        case "${{ inputs.namespace }}" in
+          "ei-sit1-eks-cluster-ns")
+            adjusted_deployment_name="${{ inputs.deployment_name }}-sit1"
+            ;;
+          "ei-sit2-eks-cluster-ns")
+            adjusted_deployment_name="${{ inputs.deployment_name }}-sit2"
+            ;;
+          "ei-sit4-eks-cluster-ns")
+            adjusted_deployment_name="${{ inputs.deployment_name }}-sit4"
+            ;;
+          "ei-sit5-eks-cluster-ns")
+            adjusted_deployment_name="${{ inputs.deployment_name }}-sit5"
+            ;;
+          "ei-sit6-eks-cluster-ns")
+            adjusted_deployment_name="${{ inputs.deployment_name }}-sit6"
+            ;;
+        esac
+
+        echo "Adjusted Deployment Name: $adjusted_deployment_name"
+
+        deployment=$(kubectl get deployments -n ${{ inputs.namespace }} | grep "^${adjusted_deployment_name} " || true)
+
+        if [[ -z "$deployment" ]]; then
+          echo "Deployment '${adjusted_deployment_name}' not found in namespace '${{ inputs.namespace }}'."
+          exit 1
+        fi
+
+        if [[ "${{ inputs.action}}" == "list" ]]; then
+          echo "Deployment found: $deployment"
+          echo "Pods status:"
+          kubectl get pods -n ${{ inputs.namespace }} | grep "${adjusted_deployment_name}"
+           
+        elif [[ "${{ inputs.action}}" == "restart" ]]; then
+          echo "Restarting deployment: $adjusted_deployment_name"
+          restart=$(kubectl rollout restart deployment/${adjusted_deployment_name} -n ${{ inputs.namespace }})
+          echo "$restart"
+          
+          echo "Waiting for pods to restart..."
+          kubectl get pods -n ${{ inputs.namespace }} -w | grep --line-buffered "${adjusted_deployment_name}" &
+          sleep 120
+          pkill -f "kubectl get pods -n ${{ inputs.namespace }} -w"
+          
+          echo "Pods restart status:"
+          kubectl get pods -n ${{ inputs.namespace }} | grep "${adjusted_deployment_name}"
+          
+        elif [[ "${{ inputs.action}}" == "delete" ]]; then
+          echo "Deleting deployment: $adjusted_deployment_name"
+          delete=$(kubectl delete deployment/${adjusted_deployment_name} -n ${{ inputs.namespace }})
+          echo "$delete"
+        else
+          echo "Invalid action. Please select 'list', 'restart', or 'delete'."
+          exit 1
+        fi
+      shell: bash

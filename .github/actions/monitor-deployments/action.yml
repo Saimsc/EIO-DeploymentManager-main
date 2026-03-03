@@ -1,0 +1,172 @@
+name: "EKS Resource Monitor"
+description: "Monitor deployments for high CPU/Memory utilization and restart if needed."
+author: 'Rakesh Ch'
+
+inputs:
+  aws-region:
+    required: true
+    description: "AWS Region where the EKS Cluster is hosted"
+  role-to-assume:
+    required: true
+    description: "IAM Role to assume for accessing AWS resources"
+  environment:
+    required: true
+    description: "Environment"
+  cluster-name:
+    required: true
+    description: "EKS Cluster Name"
+  cpu-threshold:
+    required: true
+    description: "CPU utilization percentage threshold to trigger a restart"
+    default: "83"
+  memory-threshold:
+    required: true
+    description: "Memory utilization percentage threshold to trigger a restart"
+    default: "83"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Configure AWS Credentials
+      uses: aws-actions/configure-aws-credentials@v3
+      with:
+        aws-region: ${{ inputs.aws-region }}
+        role-to-assume: ${{ inputs.role-to-assume }}
+        role-session-name: GitHubROLE
+        role-skip-session-tagging: true
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig --region ${{ inputs.aws-region }} --name ${{ inputs.cluster-name }}
+      shell: bash
+
+    - name: Check and restart deployments
+      run: |
+        all_namespaces=$(kubectl get namespaces -o jsonpath='{.items[*].metadata.name}')
+        echo "Namespaces found in ${{ inputs.cluster-name }} are: $all_namespaces"
+
+        namespaces=$(kubectl get namespaces -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep '^ei-.*-eks-cluster-ns$')
+        echo "Namespaces suitable for performing operations in ${{ inputs.cluster-name }} are: $namespaces"
+
+        for namespace in $namespaces; do
+          echo "Checking namespace: $namespace"
+          deployments=$(kubectl get deployments -n $namespace -o jsonpath='{.items[*].metadata.name}')
+
+          if [ -z "$deployments" ]; then
+            echo "No deployments found in namespace: $namespace"
+            continue  
+          fi
+
+          for deployment in $deployments; do
+          
+            pods=$(kubectl get pods -n $namespace -l app.kubernetes.io/name=$deployment -o jsonpath='{.items[*].metadata.name}')
+            if [ -z "$pods" ]; then
+              echo "No pods found for $deployment in $namespace"
+              continue
+            fi
+
+            restart_needed=false
+
+            for pod in $pods; do
+              pod_status=$(kubectl get pod $pod -n $namespace -o jsonpath='{.status.phase}')
+              pod_ready=$(kubectl get pod $pod -n $namespace -o jsonpath='{.status.containerStatuses[0].ready}')
+              pod_age=$(kubectl get pod $pod -n $namespace -o jsonpath='{.metadata.creationTimestamp}')
+              pod_age_minutes=$(( ( $(date +%s) -$(date -d "$pod_age" +%s) ) / 60 ))
+              
+              if [[ "$pod_status" != "Running" || "$pod_ready" != "true" || "$pod_age_minutes" -lt 30 ]]; then
+                echo "Pod $pod Status: $pod_status, Ready: $pod_ready, Age: $pod_age_minutes minutes. Hence skipping the pod."
+                continue
+              fi
+
+              usage=$(kubectl top pod $pod -n $namespace --no-headers | awk '{print $2, $3}')
+              if [ -z "$usage" ]; then
+                echo "Unable to fetch resource usage for pod: $pod. Skipping."
+                continue
+              fi
+
+              cpu=$(echo $usage | awk '{print $1}')
+              memory=$(echo $usage | awk '{print $2}')
+
+              cpu_unit=$(echo $cpu | grep -oE '[a-zA-Z]+')
+              cpu_value=$(echo $cpu | grep -oE '^[0-9]+')
+
+              if [ "$cpu_unit" == "m" ]; then
+                cpu=$cpu_value
+              elif [ -z "$cpu_unit" ]; then
+                cpu=$((cpu_value * 1000))
+              else
+                echo "Error: Unexpected CPU unit '$cpu_unit'. Skipping $pod"
+                continue
+              fi
+
+              memory_unit=$(echo $memory | grep -oE '[a-zA-Z]+')
+              memory_value=$(echo $memory | grep -oE '^[0-9]+')
+
+              if [ "$memory_unit" == "Mi" ]; then
+                memory=$memory_value
+              elif [ "$memory_unit" == "Gi" ]; then
+                memory=$((memory_value * 1024))
+              else
+                echo "Error: Unexpected Memory unit $memory_unit. Skipping $pod"
+                continue
+              fi
+
+              limits=$(kubectl get deployment $deployment -n $namespace -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')
+
+              if [ -z "$limits" ]; then
+                echo "Unable to fetch resource limits for deployment: $deployment. Skipping."
+                continue
+              fi
+
+              limit_cpu=$(echo $limits | jq -r '.cpu')
+              limit_memory=$(echo $limits | jq -r '.memory')
+
+              if [[ "$limit_cpu" == *m* ]]; then
+                limit_cpu_unit=$(echo $limit_cpu | grep -oE '[a-zA-Z]+')
+              else
+                limit_cpu_unit=""
+              fi
+
+              limit_cpu_value=$(echo $limit_cpu | grep -oE '^[0-9]+')
+
+              if [ -z "$limit_cpu_unit" ] && [ -n "$limit_cpu_value" ]; then
+                limit_cpu=$((limit_cpu_value * 1000))
+              elif [ "$limit_cpu_unit" == "m" ]; then
+                limit_cpu=$limit_cpu_value
+              else
+                echo "Error: Unexpected CPU limit unit $limit_cpu_unit. Skipping $pod"
+                continue
+              fi
+
+              limit_memory_unit=$(echo $limit_memory | grep -oE '[a-zA-Z]+')
+              limit_memory_value=$(echo $limit_memory | grep -oE '^[0-9]+')
+
+              if [ "$limit_memory_unit" == "Mi" ]; then
+                limit_memory=$limit_memory_value
+              elif [ "$limit_memory_unit" == "Gi" ]; then
+                limit_memory=$((limit_memory_value * 1024))
+              else
+                echo "Error: Unexpected Memory limit unit $limit_memory_unit. Skipping $pod"
+                continue
+              fi
+
+              cpu_percent=$((cpu * 100 / limit_cpu))
+              memory_percent=$((memory * 100 / limit_memory))
+
+              echo "Pod: $pod | CPU: ${cpu}m (${cpu_percent}%) | Memory: ${memory}Mi (${memory_percent}%)"
+
+              if [ "$cpu_percent" -ge ${{ inputs.cpu-threshold }} ] || [ "$memory_percent" -ge ${{ inputs.memory-threshold }} ]; then
+                echo "Pod $pod exceeds threshold. Marking deployment for restart."
+                restart_needed=true
+              fi
+            done
+
+            if [ "$restart_needed" = true ]; then
+              echo "Restarting the deployment $deployment in $namespace due to high utilization."
+              kubectl rollout restart deployment $deployment -n $namespace
+            else
+              echo "No restart needed for $deployment in $namespace"
+            fi
+          done
+        done
+      shell: bash
